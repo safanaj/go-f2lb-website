@@ -84,6 +84,9 @@ func RegisterApiV0(rg *gin.RouterGroup, ctrl f2lb_gsheet.Controller) {
 		c.String(http.StatusOK, "%s\n", nonce)
 	})
 
+	// leaderlog inputs (db-backed), see leaderlog.go
+	registerLeaderlogApi(rg, ctrl.GetDBConn())
+
 	// payer data
 	rg.GET("/dump.payer", func(c *gin.Context) {
 		payer := txbuilder.GetPayer()

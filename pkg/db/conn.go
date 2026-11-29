@@ -67,6 +67,13 @@ var (
 
 type DBConn interface {
 	GetStakeAddressInfo(saddr string) StakeAddressInfo
+
+	// Leaderlog queries (see leaderlog.go): the per-epoch inputs that
+	// go-leaderlog-tool needs, ported from its live-verified db data source.
+	NonceFor(ctx context.Context, epoch int) (string, error)
+	ActiveStakeFor(ctx context.Context, epoch int) (uint64, error)
+	BlockHashFor(ctx context.Context, epoch int) (string, error)
+	PoolStakeFor(ctx context.Context, poolIDBech32 string, epoch int) (uint64, error)
 }
 
 type dbConn struct {

@@ -81,6 +81,7 @@ type Controller interface {
 	GetPoolCache() poolcache.PoolCache
 
 	GetKoiosClient() *koiosutils.KoiosClient
+	GetDBConn() db.DBConn
 
 	GetTopOfQueues(int, int) (int, int, error)
 	GetValuesInBatch() ([]*ValueRange, error)
@@ -105,6 +106,7 @@ type controller struct {
 
 	accountCache accountcache.AccountCache
 	poolCache    poolcache.PoolCache
+	dbConn       db.DBConn
 
 	stakePoolSet f2lb_members.StakePoolSet
 
@@ -153,6 +155,7 @@ func NewController(ctx context.Context, logger logging.Logger) Controller {
 		ctxCancel:       cctxCancel,
 		accountCache:    ac,
 		poolCache:       pc,
+		dbConn:          dbc,
 		stakePoolSet:    f2lb_members.NewSet(ac, pc),
 		mainQueue:       &MainQueue{},
 		addonQueue:      &AddonQueue{},
@@ -679,6 +682,11 @@ func (c *controller) GetAccountCache() accountcache.AccountCache { return c.acco
 func (c *controller) GetPoolCache() poolcache.PoolCache          { return c.poolCache }
 
 func (c *controller) GetKoiosClient() *koiosutils.KoiosClient { return c.kc }
+
+// GetDBConn returns the cexplorer database connection (or a typed-nil conn
+// whose methods fail with "db connection not available" when the connection
+// could not be established at startup).
+func (c *controller) GetDBConn() db.DBConn { return c.dbConn }
 
 func (c *controller) GetLastRefreshTime() time.Time { return c.lastRefreshTime }
 
