@@ -1,12 +1,8 @@
 package v0
 
 import (
-	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"time"
-
-	"golang.org/x/crypto/blake2b"
 
 	koios "github.com/cardano-community/koios-go-client/v4"
 	"github.com/gin-gonic/gin"
@@ -80,36 +76,12 @@ func RegisterApiV0(rg *gin.RouterGroup, ctrl f2lb_gsheet.Controller) {
 				time.Duration(time.Second*time.Duration(slotInEpochForNextNonce-curSlotInEpoch)))
 			return
 		}
-		out, err := ccli.DoCommand(ctx, "query protocol-state --mainnet")
+		nonce, err := ccli.GetNextEpochNonce(ctx)
 		if err != nil {
 			c.String(http.StatusServiceUnavailable, "Error getting info from cardano-node: %v\n", err)
 			return
 		}
-		res := map[string]any{}
-		err = json.Unmarshal([]byte(out), &res)
-		if err != nil {
-			c.String(http.StatusServiceUnavailable, "Error decoding info from cardano-node: %v\n", err)
-			return
-		}
-		cn := res["candidateNonce"].(map[string]any)["contents"].(string)
-		lebn := res["lastEpochBlockNonce"].(map[string]any)["contents"].(string)
-		eta0_, err := hex.DecodeString(cn + lebn)
-		if err != nil {
-			c.String(http.StatusServiceUnavailable, "Error decoding info from cardano-node: %v\n", err)
-			return
-		}
-		hash, err := blake2b.New(32, nil)
-		if err != nil {
-			c.String(http.StatusInternalServerError, "Error computing next nonce: %v\n", err)
-			return
-		}
-		_, err = hash.Write(eta0_)
-		if err != nil {
-			c.String(http.StatusInternalServerError, "Error computing next nonce: %v\n", err)
-			return
-		}
-		c.String(http.StatusOK, "%s\n", hex.EncodeToString((hash.Sum(nil))))
-		return
+		c.String(http.StatusOK, "%s\n", nonce)
 	})
 
 	// payer data
