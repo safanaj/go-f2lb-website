@@ -1,10 +1,11 @@
-VERSION ?= 0.5.3.6
+VERSION ?= 0.5.3.7
 COMPONENT = go-f2lb-website
 FLAGS =
 ENVVAR = \
 	CGO_ENABLED=1 \
 	CGO_CFLAGS=-I$(CURDIR)/pkg/libsodium/_c_libsodium_built/include \
-	CGO_LDFLAGS=-L$(CURDIR)/pkg/libsodium/_c_libsodium_built
+	CGO_LDFLAGS=-L$(CURDIR)/pkg/libsodium/_c_libsodium_built \
+	CGO_LDFLAGS_ALLOW=-l:libsodium.a
 
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)

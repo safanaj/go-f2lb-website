@@ -30,38 +30,55 @@ func (m *DelegationCycle) GetRange() string {
 func (m *DelegationCycle) GetActiveTicker() string { return m.activeTicker }
 func (m *DelegationCycle) GetTopTicker() string    { return m.topTicker }
 
-func (m *DelegationCycle) Refresh(vr *ValueRange) {
-	if vr == nil || len(vr.Values) < 2 {
-		return
+// columns (0-based) used from the Delegation Cycle sheet, range A2:O
+const (
+	delegCycleEpochCol       = 0  // A
+	delegCycleTopTickerCol   = 4  // E
+	delegCycleActiveTickerCol  = 6  // G
+	delegCycleAqTopTickerCol = 14 // O
+)
+
+// cell returns the string at column col of a row, or an empty string when the row
+// is shorter or the value is not a string: the sheets API trims trailing empty cells,
+// so rows with different lengths must be handled safely.
+func cell(row []interface{}, col int) string {
+	if col >= len(row) {
+		return ""
 	}
+	s, _ := row[col].(string)
+	return s
+}
+
+// countRemaining returns how many consecutive rows, starting from the first one,
+// have the given ticker at column col
+func countRemaining(rows [][]interface{}, col int, ticker string) uint32 {
 	log := logging.GetLogger()
-	first := vr.Values[0]
-	epochVal, _ := strconv.ParseUint(first[0].(string), 10, 32)
-	m.epoch = uint32(epochVal)
-	m.topTicker = first[4].(string)
-	m.activeTicker = first[6].(string)
 	remaining := uint32(1)
-	for _, v := range vr.Values[1:] {
-		if m.topTicker != v[4].(string) {
-			log.V(3).Info("DelegationCycle.Refresh", "top ticker", m.topTicker, "remaining", remaining, "found", v[4].(string))
+	for _, v := range rows[1:] {
+		if found := cell(v, col); found != ticker {
+			log.V(3).Info("DelegationCycle.Refresh", "col", col, "ticker", ticker, "remaining", remaining, "found", found)
 			break
 		}
 		remaining++
 	}
-	m.topRemainingEpochs = remaining
+	return remaining
+}
 
-	if len(first) > 14 {
+func (m *DelegationCycle) Refresh(vr *ValueRange) {
+	if vr == nil || len(vr.Values) < 2 {
+		return
+	}
+	first := vr.Values[0]
+	epochVal, _ := strconv.ParseUint(cell(first, delegCycleEpochCol), 10, 32)
+	m.epoch = uint32(epochVal)
+	m.topTicker = cell(first, delegCycleTopTickerCol)
+	m.activeTicker = cell(first, delegCycleActiveTickerCol)
+	m.topRemainingEpochs = countRemaining(vr.Values, delegCycleTopTickerCol, m.topTicker)
+
+	if len(first) > delegCycleAqTopTickerCol {
 		// process column O for the addon queue topTicker and remaining epochs
-		m.aqTopTicker = first[14].(string)
-		remaining := uint32(1)
-		for _, v := range vr.Values[1:] {
-			if m.aqTopTicker != v[14].(string) {
-				log.V(3).Info("DelegationCycle.Refresh", "AQ top ticker", m.aqTopTicker, "AQ remaining", remaining, "AQ found", v[14].(string))
-				break
-			}
-			remaining++
-		}
-		m.aqTopRemainingEpochs = remaining
+		m.aqTopTicker = cell(first, delegCycleAqTopTickerCol)
+		m.aqTopRemainingEpochs = countRemaining(vr.Values, delegCycleAqTopTickerCol, m.aqTopTicker)
 	}
 
 	return
