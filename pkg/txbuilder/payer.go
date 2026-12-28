@@ -231,6 +231,11 @@ func (p *Payer) handleDelegation(req delegReqData) {
 		}
 		hint = h
 	}
+	// as in the original payer: a delegation without a member name (a pool
+	// without ticker) is paid by the shared UTxOs and labelled "F2LB: shared"
+	if req.member == "" {
+		req.member = SharedBucket
+	}
 	if err := validateMember(req.member); err != nil {
 		p.Error(err, "invalid member", "req", req.saddr)
 		req.resCh <- ""

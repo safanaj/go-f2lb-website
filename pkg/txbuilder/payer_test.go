@@ -449,7 +449,7 @@ func TestHandleDelegation(t *testing.T) {
 	}
 
 	// bad members fail without consuming any utxo
-	for _, member := range []string{"", "a:b", "two words"} {
+	for _, member := range []string{"a:b", "two words"} {
 		if res := p.BuildDelegationTxSync(testStakeAddr, testPoolID, member, ""); res != "" {
 			t.Errorf("member %q: got a tx", member)
 		}
@@ -739,5 +739,46 @@ func TestKoiosUTxOToUTxO(t *testing.T) {
 		if _, err := koiosUTxOToUTxO(bad); err == nil {
 			t.Errorf("%+v accepted", bad)
 		}
+	}
+}
+
+// TestHandleDelegationWithoutMember checks that a delegation without a member
+// name is paid by the shared UTxOs and labelled "F2LB: shared", as the original
+// payer did for the pools without a ticker.
+func TestHandleDelegationWithoutMember(t *testing.T) {
+	p, _ := newTestPayer(t)
+	if err := p.doRefresh(); err != nil {
+		t.Fatal(err)
+	}
+	sharedBefore := len(p.st.buckets[SharedBucket])
+	xyzBefore := len(p.st.buckets["xyz"])
+	if sharedBefore == 0 {
+		t.Fatalf("no shared utxo in the test chain: %v", p.st.buckets)
+	}
+
+	res := p.BuildDelegationTxSync(testStakeAddr, testPoolID, "", "")
+	if res == "" {
+		t.Fatal("delegation without member failed")
+	}
+
+	if len(p.st.buckets[SharedBucket]) != sharedBefore-1 {
+		t.Errorf("shared bucket: %d utxos, want %d", len(p.st.buckets[SharedBucket]), sharedBefore-1)
+	}
+	if len(p.st.buckets["xyz"]) != xyzBefore {
+		t.Errorf("member bucket consumed by a delegation without member: %v", p.st.buckets)
+	}
+
+	// the metadata carries the shared label
+	raw, err := hex.DecodeString(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gt, err := ledger.NewTransactionFromCbor(ledger.TxTypeConway, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _ := json.Marshal(metadatumToAny(gt.Metadata()))
+	if want := `{"674":{"msg":["F2LB: shared"]}}`; string(js) != want {
+		t.Errorf("metadata: got %s, want %s", js, want)
 	}
 }
