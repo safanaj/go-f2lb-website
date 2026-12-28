@@ -569,30 +569,11 @@ func (s *controlServiceServer) NonceNext(ctx context.Context, unused *emptypb.Em
 		return nil, fmt.Errorf("New epoch nonce not yet computable, will be available in %v",
 			time.Duration(time.Second*time.Duration(slotInEpochForNextNonce-curSlotInEpoch)))
 	}
-	out, err := ccli.DoCommand(ctx, "query protocol-state --mainnet")
+	nonce, err := ccli.GetNextEpochNonce(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Error getting info from cardano-node: %w", err)
 	}
-	res := map[string]any{}
-	err = json.Unmarshal([]byte(out), &res)
-	if err != nil {
-		return nil, fmt.Errorf("Error decoding info from cardano-node: %w", err)
-	}
-	cn := res["candidateNonce"].(map[string]any)["contents"].(string)
-	lebn := res["lastEpochBlockNonce"].(map[string]any)["contents"].(string)
-	eta0_, err := hex.DecodeString(cn + lebn)
-	if err != nil {
-		return nil, fmt.Errorf("Error decoding info from cardano-node: %w", err)
-	}
-	hash, err := blake2b.New(32, nil)
-	if err != nil {
-		return nil, fmt.Errorf("Error computing next nonce: %w", err)
-	}
-	_, err = hash.Write(eta0_)
-	if err != nil {
-		return nil, fmt.Errorf("Error computing next nonce: %w", err)
-	}
-	return wrapperspb.String(hex.EncodeToString(hash.Sum(nil))), nil
+	return wrapperspb.String(nonce), nil
 }
 
 type sigType string
