@@ -25,7 +25,6 @@ require (
 	github.com/improbable-eng/grpc-web v0.15.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/quic-go/quic-go v0.64.1
-	github.com/safanaj/cardano-go v0.1.23
 	github.com/spf13/cobra v1.8.1
 	github.com/spf13/pflag v1.0.6
 	github.com/swaggo/files v1.0.1
