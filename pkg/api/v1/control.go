@@ -28,7 +28,6 @@ import (
 	"github.com/safanaj/go-f2lb/pkg/ccli"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_gsheet"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_members"
-	"github.com/safanaj/go-f2lb/pkg/libsodium"
 	"github.com/safanaj/go-f2lb/pkg/logging"
 	"github.com/safanaj/go-f2lb/pkg/txbuilder"
 	"github.com/safanaj/go-f2lb/pkg/utils"
@@ -797,14 +796,13 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 			seed = prefixHex + hex.EncodeToString([]byte(blockNoAsString))
 		}
 
-		libsodium.Initialize_libsodium()
 		seedData, err = hex.DecodeString(seed)
 		if err != nil {
 			return nil, err
 		}
 
 		dataHashBytes := blake2b.Sum256(seedData)
-		_, err = libsodium.CryptoVrfVerify(vKey, sigBytes, dataHashBytes[:])
+		_, err = utils.VrfVerify(vKey, sigBytes, dataHashBytes[:])
 		if err != nil {
 			return nil, fmt.Errorf("invalid signture, verifiction failed: " + err.Error() + ", details data: " + string(seedData))
 		}

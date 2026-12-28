@@ -24,9 +24,8 @@ import (
 	"github.com/safanaj/cardano-go"
 	"github.com/safanaj/cardano-go/crypto"
 
-	// "github.com/safanaj/cardano-go/libsodium"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_gsheet"
-	"github.com/safanaj/go-f2lb/pkg/libsodium"
+	"github.com/safanaj/go-f2lb/pkg/utils"
 )
 
 type sigType string
@@ -251,7 +250,6 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 				seed = prefixHex + hex.EncodeToString([]byte(blockNoAsString))
 			}
 
-			libsodium.Initialize_libsodium()
 			seedData, err = hex.DecodeString(seed)
 			if err != nil {
 				c.IndentedJSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -259,7 +257,7 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 			}
 
 			dataHashBytes := blake2b.Sum256(seedData)
-			_, err = libsodium.CryptoVrfVerify(vKey, sigBytes, dataHashBytes[:])
+			_, err = utils.VrfVerify(vKey, sigBytes, dataHashBytes[:])
 			if err != nil {
 				c.IndentedJSON(http.StatusBadRequest, map[string]string{
 					"error":        "invalid signture, verifiction failed: " + err.Error(),

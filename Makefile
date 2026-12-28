@@ -1,11 +1,9 @@
 VERSION ?= 0.5.3.7
 COMPONENT = go-f2lb-website
 FLAGS =
+# pure go, no cgo needed
 ENVVAR = \
-	CGO_ENABLED=1 \
-	CGO_CFLAGS=-I$(CURDIR)/pkg/libsodium/_c_libsodium_built/include \
-	CGO_LDFLAGS=-L$(CURDIR)/pkg/libsodium/_c_libsodium_built \
-	CGO_LDFLAGS_ALLOW=-l:libsodium.a
+	CGO_ENABLED=0
 
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
@@ -27,7 +25,7 @@ clean:
 	rm -f package-lock.json
 
 clean-all: clean
-	rm -rf webui/node_modules webui/.svelte-kit vendor api/v1/google api/v1/openapiv2 pkg/libsodium/_c_libsodium_built
+	rm -rf webui/node_modules webui/.svelte-kit vendor api/v1/google api/v1/openapiv2
 	rm -f package-lock.json api/v1/all.protoset
 	rm -rf api/v2/oav3
 
@@ -61,10 +59,6 @@ go-deps-verify: go-deps
 go-generate: go-deps-verify go-vendor
 	$(GO) generate ./...
 	$(MAKE) go-deps-verify go-vendor
-
-pkg/libsodium/_c_libsodium_built/libsodium.a:
-	$(MAKE) go-generate
-	touch $@
 
 api/.built: $(PROTO_SRCS)
 	$(MAKE) build-proto
@@ -133,39 +127,39 @@ vendor:
 	$(MAKE) go-deps go-vendor
 	touch $@
 
-build-go: vendor webui/build api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-go: vendor webui/build api/.built
 	$(ENVVAR) GOOS=$(GOOS) $(GO) build -mod=vendor \
 		-gcflags "-e" \
 		-ldflags "$(LDFLAGS) -X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
 		-v -o $(COMPONENT) $(SRCS)
 
-build-go-dbg: vendor webui/build api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-go-dbg: vendor webui/build api/.built
 	$(ENVVAR) GOOS=$(GOOS) $(GO) build -mod=vendor \
 		-gcflags all="-N -l" \
 		-ldflags "-X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
 		-v -o $(COMPONENT) $(SRCS)
 
-build-static-go: vendor api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-static-go: vendor api/.built
 	@echo "--> Compiling the static binary"
 	$(ENVVAR) GOARCH=$(GOARCH) GOOS=$(GOOS) $(GO) build -mod=vendor -a -tags netgo \
 		-gcflags "-e" \
 		-ldflags "$(LDFLAGS) -extldflags=-static -X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
 		-v -o $(COMPONENT) $(SRCS)
 
-build-static-go-dbg: vendor api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-static-go-dbg: vendor api/.built
 	@echo "--> Compiling the static binary"
 	$(ENVVAR) GOARCH=$(GOARCH) GOOS=$(GOOS) $(GO) build -mod=vendor -a -tags netgo \
 		-gcflags all="-N -l" \
 		-ldflags "-extldflags=-static -X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
 		-v -o $(COMPONENT) $(SRCS)
 
-build-go-nomod: webui/build api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-go-nomod: webui/build api/.built
 	$(ENVVAR) GOOS=$(GOOS) $(GO) build \
 		-gcflags "-e" \
 		-ldflags "$(LDFLAGS) -X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
 		-v -o $(COMPONENT) $(SRCS)
 
-build-go-nomod-dbg: webui/build api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+build-go-nomod-dbg: webui/build api/.built
 	$(ENVVAR) GOOS=$(GOOS) $(GO) build \
 		-gcflags all="-N -l" \
 		-ldflags "-X main.version=$(VERSION) -X main.progname=$(COMPONENT)" \
@@ -175,7 +169,7 @@ build: api/.built webui/build build-go-nomod
 
 build-dbg: api/.built webui/build build-go-nomod-dbg
 
-static-release: vendor webui/build api/.built pkg/libsodium/_c_libsodium_built/libsodium.a
+static-release: vendor webui/build api/.built
 	@echo "--> Compiling the static binary for release"
 	$(ENVVAR) GOARCH=$(GOARCH) GOOS=$(GOOS) $(GO) build -mod=vendor -a -tags netgo \
 		-gcflags "-e" \
