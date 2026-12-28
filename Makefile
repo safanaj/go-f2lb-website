@@ -47,10 +47,12 @@ installdepstoolsforoldv1:
 	go install github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway@$(grpc_gw_ver)
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 
-go-deps:
+# tidy and vendor must run with the generated proto code in place, otherwise the
+# dependencies used only by the generated *.pb.go files are dropped
+go-deps: api/.built
 	$(GO) mod tidy -v
 
-go-vendor:
+go-vendor: api/.built
 	 $(GO) mod vendor -v
 
 go-deps-verify: go-deps
@@ -60,7 +62,8 @@ go-generate: go-deps-verify go-vendor
 	$(GO) generate ./...
 	$(MAKE) go-deps-verify go-vendor
 
-api/.built: $(PROTO_SRCS)
+# the protoc plugins (protoc-gen-es, buf) come from the webui node_modules
+api/.built: $(PROTO_SRCS) webui/node_modules
 	$(MAKE) build-proto
 	touch $@
 
@@ -109,7 +112,8 @@ build-proto: google/api/http.proto google/api/annotations.proto api/v1/openapiv2
 
 	buf generate
 
-webui/node_modules:
+# the svelte-kit sync postinstall reads version.json
+webui/node_modules: webui/version.json
 	cd webui && bun install
 	cd webui && bun add -d @bufbuild/buf @bufbuild/protoc-gen-es
 
