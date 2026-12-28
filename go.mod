@@ -8,8 +8,10 @@ require (
 	connectrpc.com/grpcreflect v1.2.0
 	connectrpc.com/vanguard v0.3.0
 	filippo.io/age v1.2.1
+	filippo.io/edwards25519 v1.1.0
 	github.com/blinklabs-io/gouroboros v0.135.2
 	github.com/blockfrost/blockfrost-go v0.1.1
+	github.com/btcsuite/btcd/btcutil v1.1.6
 	github.com/cardano-community/koios-go-client/v4 v4.0.0
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/gin-contrib/gzip v0.0.6
@@ -29,6 +31,7 @@ require (
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.1
 	github.com/swaggo/swag v1.16.6
+	github.com/veraison/go-cose v1.1.0
 	golang.org/x/crypto v0.54.0
 	golang.org/x/net v0.56.0
 	golang.org/x/oauth2 v0.25.0
@@ -41,14 +44,12 @@ require (
 
 require (
 	cloud.google.com/go/compute/metadata v0.6.0 // indirect
-	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/PuerkitoBio/purell v1.1.1 // indirect
 	github.com/PuerkitoBio/urlesc v0.0.0-20170810143723-de5bf2ad4578 // indirect
 	github.com/bits-and-blooms/bitset v1.20.0 // indirect
 	github.com/blinklabs-io/plutigo v0.0.12 // indirect
 	github.com/btcsuite/btcd/btcec/v2 v2.3.5 // indirect
-	github.com/btcsuite/btcd/btcutil v1.1.6 // indirect
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.1.0 // indirect
 	github.com/bytedance/sonic v1.10.2 // indirect
 	github.com/cenkalti/backoff/v4 v4.2.1 // indirect
@@ -100,7 +101,6 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.11 // indirect
 	github.com/utxorpc/go-codegen v0.17.0 // indirect
-	github.com/veraison/go-cose v1.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.opencensus.io v0.24.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect

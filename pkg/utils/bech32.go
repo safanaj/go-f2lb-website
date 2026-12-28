@@ -36,8 +36,10 @@ func Bech32ToHex(be32 string) (string, error) {
 		data      []byte
 		converted []byte
 	)
-	// data is returned as 5-bit groups, convert back to 8-bit groups
-	_, data, err = bech32.Decode(be32)
+	// data is returned as 5-bit groups, convert back to 8-bit groups.
+	// DecodeNoLimit as the cardano-go bech32 did: the 90 chars limit of the bech32 spec
+	// is too short for keys and extended keys (the stake_xvk is 119 chars).
+	_, data, err = bech32.DecodeNoLimit(be32)
 	if err != nil {
 		return "", err
 	}
