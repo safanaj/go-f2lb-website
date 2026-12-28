@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	flag "github.com/spf13/pflag"
-
-	"github.com/safanaj/cardano-go"
 )
 
 var socketPath, fallbackSocketPath string
@@ -85,20 +83,13 @@ func GetTipJson(ctx context.Context) (string, error) {
 	return string(b), err
 }
 
-func GetNodeTip(ctx context.Context) (*cardano.NodeTip, error) {
+func GetNodeTip(ctx context.Context) (*NodeTip, error) {
 	cmd_ := "query tip --mainnet"
 	out, err := DoCommand(ctx, cmd_)
-	res := map[string]any{}
-	err = json.Unmarshal([]byte(out), &res)
 	if err != nil {
 		return nil, err
 	}
-	return &cardano.NodeTip{
-		Epoch: uint64(res["epoch"].(float64)),
-		Block: uint64(res["block"].(float64)),
-		Slot:  uint64(res["slot"].(float64)),
-	}, err
-
+	return parseNodeTip(out)
 }
 
 // func GetDelegatedPoolForStakeAddress(ctx context.Context, saddr string) (poolIdBech32 string, err error) {
