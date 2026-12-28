@@ -22,22 +22,14 @@ const (
 	goldenNextEpochNonceNeutral = "3760abbf6f43348c167abb2692e0a3dd1affd6bf36b2272d956106db03198685"
 )
 
-func mustHex(t *testing.T, s string) []byte {
-	t.Helper()
-	b, err := hex.DecodeString(s)
-	if err != nil {
-		t.Fatalf("bad hex constant %q: %v", s, err)
-	}
-	return b
-}
-
+// helpers to build the Praos chain-dep-state layout used by the typed tests
 // nonce mimics the gouroboros v0.135.x cbor decode of the Haskell Nonce
 // sum-type: [1, <32 bytes>] when set, [0] when neutral.
 func nonce(set bool, s string) []any {
 	if !set {
-		return []any{uint64(nonceTagNone)}
+		return []any{uint64(0)}
 	}
-	return []any{uint64(nonceTagSet), mustHex2(s)}
+	return []any{uint64(1), mustHex2(s)}
 }
 
 func mustHex2(s string) []byte {
@@ -58,20 +50,16 @@ func liveChainDepState() []any {
 		nonce(true, goldenLabNonce),
 		nonce(true, goldenLastEpochBlockNonce),
 	}
-	return []any{[]any{uint64(chainDepStateVersionPraos), state}}
+	return []any{[]any{uint64(0), state}}
 }
 
-func TestDecodeChainDepStateNonces(t *testing.T) {
-	candidate, lebn, err := decodeChainDepStateNonces(liveChainDepState())
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatalf("bad hex constant %q: %v", s, err)
 	}
-	if hex.EncodeToString(candidate) != goldenCandidateNonce {
-		t.Errorf("candidate nonce = %s, want %s", hex.EncodeToString(candidate), goldenCandidateNonce)
-	}
-	if hex.EncodeToString(lebn) != goldenLastEpochBlockNonce {
-		t.Errorf("last epoch block nonce = %s, want %s", hex.EncodeToString(lebn), goldenLastEpochBlockNonce)
-	}
+	return b
 }
 
 func TestNextEpochNonce(t *testing.T) {
@@ -116,56 +104,5 @@ func TestNextEpochNonceErrors(t *testing.T) {
 				t.Errorf("expected an error")
 			}
 		})
-	}
-}
-
-func TestDecodeChainDepStateNoncesErrors(t *testing.T) {
-	build := func(f func(l []any) any) any { return f(liveChainDepState()) }
-	tests := []struct {
-		name   string
-		result any
-	}{
-		{"neutral candidate nonce", build(func(l []any) any {
-			l[0].([]any)[1].([]any)[3] = nonce(false, "")
-			return l
-		})},
-		{"unsupported version", build(func(l []any) any {
-			l[0].([]any)[0] = uint64(1)
-			return l
-		})},
-		{"wrong field count", build(func(l []any) any {
-			pair := l[0].([]any)
-			state := pair[1].([]any)
-			pair[1] = state[:len(state)-1]
-			return l
-		})},
-		{"bad nonce tag", build(func(l []any) any {
-			l[0].([]any)[1].([]any)[7] = []any{uint64(5), mustHex2(goldenLastEpochBlockNonce)}
-			return l
-		})},
-		{"short nonce bytes", build(func(l []any) any {
-			l[0].([]any)[1].([]any)[3] = []any{uint64(1), make([]byte, 31)}
-			return l
-		})},
-		{"empty result", []any{}},
-		{"wrong outer type", "not-a-list"},
-		{"missing version pair", []any{[]any{uint64(0)}}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, _, err := decodeChainDepStateNonces(tt.result); err == nil {
-				t.Errorf("expected an error")
-			}
-		})
-	}
-}
-
-func TestDecodeNonceNeutral(t *testing.T) {
-	b, set, err := decodeNonce(nonce(false, ""))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if set || b != nil {
-		t.Errorf("decodeNonce(neutral) = (%v, %v), want (nil, false)", b, set)
 	}
 }

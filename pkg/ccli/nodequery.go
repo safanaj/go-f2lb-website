@@ -52,21 +52,8 @@ const (
 	// way the previous exec.CommandContext killed the cardano-cli process.
 	nodeQueryTimeout = 30 * time.Second
 
-	// chainDepStateVersionPraos is the serialisation version of the Praos
-	// chain-dep-state (Babbage era and later, i.e. mainnet today). The
-	// TPraos layout (version 1, Shelley..Alonzo) is rejected: this tool
-	// only targets mainnet's current eras.
-	chainDepStateVersionPraos = 0
-	// chainDepStatePraosFields is the field count of the Praos
-	// chain-dep-state:
-	//  [lastSlot, opCertCounters, evolvingNonce, candidateNonce,
-	//   epochNonce, previousEpochNonce, labNonce, lastEpochBlockNonce]
-	chainDepStatePraosFields = 8
-	// nonce sizes: the Haskell Nonce sum-type, [1, 32 bytes] when set and
-	// [0] when neutral.
-	nonceSize    = 32
-	nonceTagSet  = 1
-	nonceTagNone = 0
+	// nonceSize is the size of the cardano nonces.
+	nonceSize = 32
 )
 
 // GetNextEpochNonce queries the configured cardano-node socket(s) with the
@@ -200,96 +187,6 @@ func noncesFromChainDepState(cds *localstatequery.DebugChainDepStateResult) (can
 		return cds.CandidateNonce.Value[:], nil, nil
 	}
 	return cds.CandidateNonce.Value[:], cds.LastEpochBlockNonce.Value[:], nil
-}
-
-// decodeChainDepStateNonces extracts the candidate and last-epoch-block
-// nonces from the untyped localstatequery.DebugChainDepState result of
-// gouroboros v0.135.x (which decoded it as `any`).
-//
-// Deprecated: no longer used on the live path since the upgrade to
-// gouroboros v0.219.0 (see noncesFromChainDepState); it is kept, together
-// with its golden tests, as the reference decoding of the same layout.
-//
-// The decoded value is the versioned Praos chain-dep-state:
-//
-//	[[0, [lastSlot, opCertCounters, evolvingNonce, candidateNonce,
-//	      epochNonce, previousEpochNonce, labNonce, lastEpochBlockNonce]]]
-//
-// where every nonce is the Haskell Nonce sum-type: [1, 32 bytes] when set,
-// [0] when neutral.
-func decodeChainDepStateNonces(result any) (candidate []byte, lastEpochBlockNonce []byte, err error) {
-	bad := func(format string, args ...any) ([]byte, []byte, error) {
-		return nil, nil, fmt.Errorf("unexpected chain-dep-state: "+format, args...)
-	}
-	wrap, ok := result.([]any)
-	if !ok || len(wrap) != 1 {
-		return bad("result %T, want 1-element list", result)
-	}
-	pair, ok := wrap[0].([]any)
-	if !ok || len(pair) != 2 {
-		return bad("versioned state %T, want [version, state]", wrap[0])
-	}
-	version, ok := pair[0].(uint64)
-	if !ok {
-		return bad("version %T, want uint64", pair[0])
-	}
-	if version != chainDepStateVersionPraos {
-		return bad("unsupported serialisation version %d (want %d/Praos); pre-Babbage TPraos state is not supported",
-			version, chainDepStateVersionPraos)
-	}
-	state, ok := pair[1].([]any)
-	if !ok {
-		return bad("state %T, want list", pair[1])
-	}
-	if len(state) != chainDepStatePraosFields {
-		return bad("state has %d fields, want %d", len(state), chainDepStatePraosFields)
-	}
-	candidate, ok, err = decodeNonce(state[3])
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, fmt.Errorf("candidate nonce is still neutral: the next epoch nonce is not computable")
-	}
-	// A neutral lastEpochBlockNonce is the identity element of the nonce
-	// blend (it only occurs in the earliest epochs); it contributes no
-	// bytes, which nextEpochNonce handles as a nil value.
-	lastEpochBlockNonce, _, err = decodeNonce(state[7])
-	if err != nil {
-		return nil, nil, err
-	}
-	return candidate, lastEpochBlockNonce, nil
-}
-
-// decodeNonce decodes a Haskell Nonce sum-type ([1, 32 bytes] or [0]),
-// reporting whether the nonce is set.
-func decodeNonce(v any) (bytes []byte, set bool, err error) {
-	nonce, ok := v.([]any)
-	if !ok {
-		return nil, false, fmt.Errorf("nonce %T, want list", v)
-	}
-	if len(nonce) == 1 {
-		tag, ok := nonce[0].(uint64)
-		if !ok || tag != nonceTagNone {
-			return nil, false, fmt.Errorf("malformed neutral nonce %v", nonce)
-		}
-		return nil, false, nil
-	}
-	if len(nonce) != 2 {
-		return nil, false, fmt.Errorf("nonce list with %d elements, want 1 or 2", len(nonce))
-	}
-	tag, ok := nonce[0].(uint64)
-	if !ok || tag != nonceTagSet {
-		return nil, false, fmt.Errorf("unsupported nonce tag %v, want %d", nonce[0], nonceTagSet)
-	}
-	bytes, ok = nonce[1].([]byte)
-	if !ok {
-		return nil, false, fmt.Errorf("nonce contents %T, want bytes", nonce[1])
-	}
-	if len(bytes) != nonceSize {
-		return nil, false, fmt.Errorf("nonce of %d bytes, want %d", len(bytes), nonceSize)
-	}
-	return bytes, true, nil
 }
 
 // nextEpochNonce computes the next epoch's eta0 as
