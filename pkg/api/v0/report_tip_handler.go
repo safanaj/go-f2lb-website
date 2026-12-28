@@ -1,8 +1,7 @@
 package v0
 
 import (
-	// "encoding/hex"
-	// "encoding/json"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,16 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/blake2b"
 
-	// "golang.org/x/crypto/blake2b"
-
-	// "github.com/safanaj/cardano-go"
-	// "github.com/safanaj/cardano-go/crypto"
-	"github.com/safanaj/cardano-go/bech32/prefixes"
-	"github.com/safanaj/cardano-go/cose"
-
-	"github.com/safanaj/cardano-go"
-	"github.com/safanaj/cardano-go/crypto"
-
+	"github.com/safanaj/go-f2lb/pkg/cose"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_gsheet"
 	"github.com/safanaj/go-f2lb/pkg/utils"
 )
@@ -158,7 +148,7 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 			// we assume that the public key is a CBORHex of 32 bytes,
 			// and assume that in this case it is the VRF public key
 			useSodium = true
-			vrfVKeyData, err := cardano.GetBytesFromCBORHex(payload.PublicKey)
+			vrfVKeyData, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 			if err != nil || len(vrfVKeyData) != 32 {
 				c.IndentedJSON(http.StatusBadRequest, invalidPubKeyErr)
 				return
@@ -167,12 +157,12 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 		} else if strings.HasPrefix(payload.PublicKey, "5840") && len(payload.PublicKey) == 132 {
 			// assume this is a stake extended public key as cbor hex of 64 bytes,
 			// this would contains the chain code but we are ignoring it
-			data, err := cardano.GetBytesFromCBORHex(payload.PublicKey)
+			data, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 			if err != nil || len(data) != 64 {
 				c.IndentedJSON(http.StatusBadRequest, invalidPubKeyErr)
 				return
 			}
-			vKey = crypto.XPubKey(data).PubKey()[:]
+			vKey = data[:32]
 		} else if strings.HasPrefix(payload.PublicKey, "a42006215820") &&
 			strings.HasSuffix(payload.PublicKey, "01010327") &&
 			payload.Type == cip30SigType {
@@ -182,22 +172,22 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 				return
 			}
 			vKey = key.Key.Bytes()
-		} else if strings.HasPrefix(payload.PublicKey, prefixes.StakePublicKey) {
+		} else if strings.HasPrefix(payload.PublicKey, utils.StakePublicKeyPrefix) {
 			// public key has stake_vk prefix
-			pubKey, err := crypto.NewPubKey(payload.PublicKey)
+			pubKey, err := utils.PubKeyFromBech32(payload.PublicKey)
 			if err != nil {
 				c.IndentedJSON(http.StatusBadRequest, invalidPubKeyErr)
 				return
 			}
 			vKey = pubKey[:]
-		} else if strings.HasPrefix(payload.PublicKey, prefixes.StakeExtendedPublicKey) {
+		} else if strings.HasPrefix(payload.PublicKey, utils.StakeExtendedPublicKeyPrefix) {
 			// public key has stake_xvk prefix
-			xpubKey, err := crypto.NewXPubKey(payload.PublicKey)
+			xpubKey, _, err := utils.XPubKeyFromBech32(payload.PublicKey)
 			if err != nil {
 				c.IndentedJSON(http.StatusBadRequest, invalidPubKeyErr)
 				return
 			}
-			vKey = xpubKey.PubKey()[:]
+			vKey = xpubKey[:]
 		} else {
 			// last attempt is that it is hex-encoded
 			data, err := hex.DecodeString(payload.PublicKey)
@@ -208,7 +198,7 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 			if len(data) == 32 {
 				vKey = data
 			} else if len(data) == 64 {
-				vKey = crypto.XPubKey(data).PubKey()[:]
+				vKey = data[:32]
 			} else {
 				c.IndentedJSON(http.StatusBadRequest, invalidPubKeyErr)
 				return
@@ -266,8 +256,8 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 				return
 			}
 		} else {
-			pubKey := crypto.PubKey(vKey)
-			vkh, err := pubKey.Hash()
+			pubKey := ed25519.PublicKey(vKey)
+			vkh, err := utils.PubKeyHash(pubKey)
 			if err != nil {
 				c.IndentedJSON(http.StatusBadRequest, map[string]string{"error": "invalid pub key, failed to compute hash: " + err.Error()})
 				return
@@ -333,7 +323,7 @@ func getReportTipHandler(ctrl f2lb_gsheet.Controller) func(*gin.Context) {
 					return
 				}
 			} else {
-				if !pubKey.Verify(data, sigBytes) {
+				if !ed25519.Verify(pubKey, data, sigBytes) {
 					c.IndentedJSON(http.StatusBadRequest, map[string]string{
 						"error":        "invalid signture, verifiction failed",
 						"details data": string(data),

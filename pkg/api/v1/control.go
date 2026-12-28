@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,12 +21,8 @@ import (
 
 	koios "github.com/cardano-community/koios-go-client/v4"
 
-	"github.com/safanaj/cardano-go"
-	"github.com/safanaj/cardano-go/bech32/prefixes"
-	"github.com/safanaj/cardano-go/cose"
-	"github.com/safanaj/cardano-go/crypto"
-
 	"github.com/safanaj/go-f2lb/pkg/ccli"
+	"github.com/safanaj/go-f2lb/pkg/cose"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_gsheet"
 	"github.com/safanaj/go-f2lb/pkg/f2lb_members"
 	"github.com/safanaj/go-f2lb/pkg/logging"
@@ -341,30 +338,26 @@ func (s *controlServiceServer) Authn(ctx context.Context, asig *AuthnSignature) 
 		return wrapperspb.Bool(false), fmt.Errorf("error creating verifier: %v", err)
 	}
 
-	pkh, err := crypto.PubKey(key.Key.Bytes()).Hash()
+	pkh, err := utils.PubKeyHash(ed25519.PublicKey(key.Key.Bytes()))
 	if err != nil {
 		return wrapperspb.Bool(false), fmt.Errorf("error checking public key: %v", err)
 	}
 
-	sc, err := cardano.NewKeyCredentialFromHash(pkh)
-	if err != nil {
-		return wrapperspb.Bool(false), fmt.Errorf("error checking public key hash for stake credential: %v", err)
-	}
-	stakeAddr, err := cardano.NewStakeAddress(cardano.Mainnet, sc)
+	stakeAddr, err := utils.StakeKeyHashToStakeAddress(hex.EncodeToString(pkh))
 	if err != nil {
 		return wrapperspb.Bool(false), fmt.Errorf("error checking stake address: %v", err)
 	}
-	if stakeAddr.Bech32() != asig.GetStakeAddress() {
+	if stakeAddr != asig.GetStakeAddress() {
 		err := fmt.Errorf("computed stake address: %s differ from passed one: %s",
-			stakeAddr.Bech32(), asig.GetStakeAddress())
+			stakeAddr, asig.GetStakeAddress())
 		return wrapperspb.Bool(false), err
 	}
 
 	switch string(msgToVerify.Payload) {
-	case ruuid, stakeAddr.Bech32():
+	case ruuid, stakeAddr:
 	default:
 		err := fmt.Errorf("unexpected signed payload: it is not ruuid: %q neither stake address %q",
-			ruuid, stakeAddr.Bech32())
+			ruuid, stakeAddr)
 		return wrapperspb.Bool(false), err
 	}
 
@@ -372,7 +365,7 @@ func (s *controlServiceServer) Authn(ctx context.Context, asig *AuthnSignature) 
 		return wrapperspb.Bool(false), err
 	}
 	s.sm.UpdateExpiration(ruuid)
-	s.sm.UpdateVerifiedAccount(ruuid, stakeAddr.Bech32())
+	s.sm.UpdateVerifiedAccount(ruuid, stakeAddr)
 
 	s.refreshCh <- ruuid
 	return wrapperspb.Bool(true), nil
@@ -715,7 +708,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 		// we assume that the public key is a CBORHex of 32 bytes,
 		// and assume that in this case it is the VRF public key
 		useSodium = true
-		vrfVKeyData, err := cardano.GetBytesFromCBORHex(payload.PublicKey)
+		vrfVKeyData, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 		if err != nil || len(vrfVKeyData) != 32 {
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
@@ -723,11 +716,11 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 	} else if strings.HasPrefix(payload.PublicKey, "5840") && len(payload.PublicKey) == 132 {
 		// assume this is a stake extended public key as cbor hex of 64 bytes,
 		// this would contains the chain code but we are ignoring it
-		data, err := cardano.GetBytesFromCBORHex(payload.PublicKey)
+		data, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 		if err != nil || len(data) != 64 {
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
-		vKey = crypto.XPubKey(data).PubKey()[:]
+		vKey = data[:32]
 	} else if strings.HasPrefix(payload.PublicKey, "a42006215820") &&
 		strings.HasSuffix(payload.PublicKey, "01010327") &&
 		payload.Type == cip30SigType {
@@ -736,20 +729,20 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
 		vKey = key.Key.Bytes()
-	} else if strings.HasPrefix(payload.PublicKey, prefixes.StakePublicKey) {
+	} else if strings.HasPrefix(payload.PublicKey, utils.StakePublicKeyPrefix) {
 		// public key has stake_vk prefix
-		pubKey, err := crypto.NewPubKey(payload.PublicKey)
+		pubKey, err := utils.PubKeyFromBech32(payload.PublicKey)
 		if err != nil {
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
 		vKey = pubKey[:]
-	} else if strings.HasPrefix(payload.PublicKey, prefixes.StakeExtendedPublicKey) {
+	} else if strings.HasPrefix(payload.PublicKey, utils.StakeExtendedPublicKeyPrefix) {
 		// public key has stake_xvk prefix
-		xpubKey, err := crypto.NewXPubKey(payload.PublicKey)
+		xpubKey, _, err := utils.XPubKeyFromBech32(payload.PublicKey)
 		if err != nil {
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
-		vKey = xpubKey.PubKey()[:]
+		vKey = xpubKey[:]
 	} else {
 		// last attempt is that it is hex-encoded
 		data, err := hex.DecodeString(payload.PublicKey)
@@ -759,7 +752,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 		if len(data) == 32 {
 			vKey = data
 		} else if len(data) == 64 {
-			vKey = crypto.XPubKey(data).PubKey()[:]
+			vKey = data[:32]
 		} else {
 			return nil, fmt.Errorf(invalidPubKeyErr["error"])
 		}
@@ -807,8 +800,8 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 			return nil, fmt.Errorf("invalid signture, verifiction failed: " + err.Error() + ", details data: " + string(seedData))
 		}
 	} else {
-		pubKey := crypto.PubKey(vKey)
-		vkh, err := pubKey.Hash()
+		pubKey := ed25519.PublicKey(vKey)
+		vkh, err := utils.PubKeyHash(pubKey)
 		if err != nil {
 			return nil, fmt.Errorf("invalid pub key, failed to compute hash: " + err.Error())
 		}
@@ -860,7 +853,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, tp *TipPayload) (*
 				return nil, fmt.Errorf("invalid signture, verifiction failed, detils data: %s", string(data))
 			}
 		} else {
-			if !pubKey.Verify(data, sigBytes) {
+			if !ed25519.Verify(pubKey, data, sigBytes) {
 				return nil, fmt.Errorf("invalid signture, verifiction failed, detils data: %s", string(data))
 			}
 		}
