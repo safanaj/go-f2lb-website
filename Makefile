@@ -1,4 +1,4 @@
-VERSION ?= 0.5.3.7
+VERSION ?= 0.5.4
 COMPONENT = go-f2lb-website
 FLAGS =
 # pure go, no cgo needed
