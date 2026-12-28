@@ -1,73 +1,79 @@
+// Package txbuilder implements the "payer": a service that builds partially
+// signed Cardano stake delegation transactions on behalf of the members of
+// the coalition, pays for them, and finds again its own UTxOs thanks to the
+// transaction metadata (label 674, "F2LB: <member>").
+//
+// The transaction is built with pkg/cardanotx and signed with the payer
+// key only: the member adds the witness of the stake certificate with
+// their own wallet before submitting it, then tells the payer through
+// SubmittedTx (or CanceledTx when they give up).
+//
+// The service is optional: it only runs when --secrets-path (and
+// --secrets-passphrase) are given, see flags.go. All the state is owned by
+// a single goroutine (Payer.Run) and reached through channels.
 package txbuilder
 
 import (
 	"context"
-	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/btcsuite/btcd/btcutil/bech32"
-	"github.com/safanaj/cardano-go"
-	"github.com/safanaj/cardano-go/crypto"
-
-	"github.com/safanaj/go-f2lb/pkg/caches/koiosutils"
-	"github.com/safanaj/go-f2lb/pkg/ccli"
+	"github.com/safanaj/go-f2lb/pkg/cardanotx"
 	"github.com/safanaj/go-f2lb/pkg/logging"
-	"github.com/safanaj/go-f2lb/pkg/utils"
 )
 
+const (
+	refreshInterval = 30 * time.Minute // periodic refresh of the chain view
+	// after a submission Koios needs some time to index the change UTxO
+	refreshAfterSubmission = 20 * time.Second
+	// a pending transaction is canceled just after its TTL expired
+	cancelAfter = txTTL + time.Second
+	// let the loop process the cancellation before asking for a refresh
+	cancelToRefreshDelay = 100 * time.Millisecond
+)
+
+// txDone is the notification of the outcome of a pending transaction.
 type txDone struct {
 	hash      string
 	submitted bool
 }
 
-type DumpPayerData struct {
-	Metadata2Utxo map[string][]cardano.UTxO `json:"metadata2utxo"`
-	Utxos         []cardano.UTxO            `json:"utxos"`
-	Processing    []cardano.UTxO            `json:"processing"`
-	Pending       map[string][]cardano.UTxO `json:"pending"`
-}
-
+// delegReqData is a delegation request waited by a caller.
 type delegReqData struct {
 	saddr, poolid, member, utxoid string
 	resCh                         chan string
 }
 
+// Payer is the delegation transactions builder service. The embedded
+// logger is the one given to NewPayer.
 type Payer struct {
 	logging.Logger
-	ctx context.Context
-	pp  *cardano.ProtocolParams
-	kc  *koiosutils.KoiosClient
-
-	axsk crypto.XPrvKey
-	addr cardano.Address
+	ctx     context.Context
+	chain   chainSource
+	secrets *Secrets
+	st      *state
 
 	refreshCh chan struct{}
 	txDoneCh  chan txDone
 	dumpCh    chan chan DumpPayerData
-
-	delegReqCh      chan delegReqData
-	utxos           map[string][]*cardano.UTxO
-	tx2md           map[string]string
-	processingUTxOs []*cardano.UTxO
-	md2UTxOs        map[string][]**cardano.UTxO
-	pendingTxs      map[string][]**cardano.UTxO
+	delegCh   chan delegReqData
 }
 
 var (
 	secretsFilePath, passphrase string
-
-	payer *Payer
+	payer                       *Payer
 )
 
+// GetPayer returns the running payer, nil when the service is disabled
+// (no --secrets-path) or NewPayer has not been called yet.
 func GetPayer() *Payer { return payer }
+
+// NewPayer loads the secrets and starts the payer when --secrets-path is
+// set, otherwise returns (nil, nil): the service is disabled.
 func NewPayer(ctx context.Context, logger logging.Logger) (*Payer, error) {
 	if secretsFilePath == "" {
 		return nil, nil
 	}
-
 	if fi, err := os.Stat(secretsFilePath); err != nil {
 		return nil, err
 	} else if fi.IsDir() {
@@ -76,130 +82,113 @@ func NewPayer(ctx context.Context, logger logging.Logger) (*Payer, error) {
 		return nil, ErrSecretsFilePathIsNotReadable
 	}
 
-	secretsData, err := loadSecrets()
+	secrets, err := loadSecrets()
 	if err != nil {
 		return nil, err
 	}
 
-	pp, err := getProtocolParameters(ctx)
-	if err != nil {
-		logger.Error(err, "getProtocolParameters failed")
-		return nil, err
+	p := &Payer{
+		Logger:    logger,
+		ctx:       ctx,
+		chain:     newProdChain(ctx),
+		secrets:   secrets,
+		st:        newState(),
+		refreshCh: make(chan struct{}),
+		txDoneCh:  make(chan txDone),
+		dumpCh:    make(chan chan DumpPayerData),
+		delegCh:   make(chan delegReqData),
 	}
-
-	xprv, err := crypto.NewXPrvKey(secretsData["addr_xsk"])
-	if err != nil {
-		return nil, err
-	}
-
-	svkh, err := cardano.NewHash28(utils.Bech32ToHexOrDie(secretsData["stake_vkh"]))
-	if err != nil {
-		return nil, err
-	}
-
-	akc, err := cardano.NewKeyCredential(xprv.PubKey())
-	if err != nil {
-		return nil, err
-	}
-
-	skc, err := cardano.NewKeyCredentialFromHash(svkh)
-	if err != nil {
-		return nil, err
-	}
-
-	addr, err := cardano.NewBaseAddress(cardano.Mainnet, akc, skc)
-	if err != nil {
-		return nil, err
-	}
-
-	payer = &Payer{
-		Logger:          logger,
-		ctx:             ctx,
-		pp:              pp,
-		kc:              koiosutils.New(ctx),
-		axsk:            xprv,
-		addr:            addr,
-		refreshCh:       make(chan struct{}),
-		txDoneCh:        make(chan txDone),
-		delegReqCh:      make(chan delegReqData),
-		dumpCh:          make(chan chan DumpPayerData),
-		utxos:           make(map[string][]*cardano.UTxO),
-		processingUTxOs: make([]*cardano.UTxO, 0, 0),
-		md2UTxOs:        make(map[string][]**cardano.UTxO),
-		pendingTxs:      make(map[string][]**cardano.UTxO),
-	}
-	go payer.Run()
-	return payer, nil
+	payer = p
+	go func() {
+		if err := p.Run(); err != nil {
+			logger.Error(err, "payer loop terminated")
+		}
+	}()
+	return p, nil
 }
 
-func (p *Payer) GetAddress() cardano.Address { return p.addr }
+// GetAddress returns the bech32 address of the payer.
+func (p *Payer) GetAddress() string { return p.secrets.Address }
 
-func (p *Payer) refreshFilteredUTxOs() error {
-	utxos, err := getUTxOs(p.ctx, p.addr)
-	if err != nil {
-		p.Error(err, "getUTxOs failed")
-		return err
-	}
+// Run is the event loop of the payer, it returns when the context is
+// canceled. It owns p.st: nothing else touches the state.
+func (p *Payer) Run() error {
+	p.Info("Payer started", "address", p.GetAddress())
+	p.refresh()
+	ticker := time.NewTicker(refreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			p.Info("Payer stopped")
+			return nil
+		case <-ticker.C:
+			p.refresh()
 
-	txHashes := []string{}
-	for _, utxo := range utxos {
-		txHashes = append(txHashes, utxo.TxHash.String())
-	}
-	res, err := p.kc.GetTxsMetadata(txHashes)
-	if err != nil {
-		p.Error(err, "GetTxsMetadata failed")
-		return err
-	}
+		case <-p.refreshCh:
+			p.refresh()
+			p.emptyRefreshChannel()
 
-	_utxos := make(map[string][]*cardano.UTxO)
-	_md2UTxOs := make(map[string][]**cardano.UTxO)
-	_tx2md := make(map[string]string)
+		case done := <-p.txDoneCh:
+			p.handleTxDone(done)
 
-	for tx, msg := range res {
-		if strings.HasPrefix(msg, "F2LB:") {
-			k := "shared"
-			parts := strings.Split(msg, ":")
-			if len(parts) > 1 {
-				for _, subpart := range strings.Split(parts[1], " ") {
-					if subpart != "" {
-						k = strings.ToLower(subpart)
-						break
-					}
-				}
-			}
-			_tx2md[tx] = k
+		case ch := <-p.dumpCh:
+			ch <- p.dump()
+
+		case req := <-p.delegCh:
+			p.handleDelegation(req)
 		}
 	}
+}
 
-	p.V(5).Info("refreshing utxos", "tx2md", _tx2md)
+// refresh reloads the chain view; failures are logged and leave the
+// current state untouched.
+func (p *Payer) refresh() {
+	if err := p.doRefresh(); err != nil {
+		p.Error(err, "refresh of the payer UTxOs failed")
+		return
+	}
+	p.V(2).Info("Payer UTxOs refreshed", "buckets", p.st.buckets, "pending", len(p.st.pending))
+}
 
-	for _, utxo := range utxos {
-		if k, ok := _tx2md[utxo.TxHash.String()]; ok {
-			if a, ok := _utxos[utxo.TxHash.String()]; ok {
-				a = append(a, utxo)
-			} else {
-				_utxos[utxo.TxHash.String()] = []*cardano.UTxO{utxo}
-			}
-
-			autxos := _utxos[utxo.TxHash.String()]
-			putxo := &autxos[len(autxos)-1]
-
-			if a, ok := _md2UTxOs[k]; ok {
-				a = append(a, putxo)
-			} else {
-				_md2UTxOs[k] = []**cardano.UTxO{putxo}
-			}
+// doRefresh fetches the UTxOs of the payer and the metadata of the
+// transactions that created them, and applies them to the state.
+func (p *Payer) doRefresh() error {
+	kutxos, err := p.chain.UTxOs(p.secrets.Address)
+	if err != nil {
+		return err
+	}
+	utxos := make([]UTxO, 0, len(kutxos))
+	hashes := make([]string, 0, len(kutxos))
+	seen := map[string]bool{}
+	for _, k := range kutxos {
+		u, err := koiosUTxOToUTxO(k)
+		if err != nil {
+			p.Error(err, "skipping utxo")
+			continue
+		}
+		utxos = append(utxos, u)
+		if !seen[k.TxHash] {
+			seen[k.TxHash] = true
+			hashes = append(hashes, k.TxHash)
 		}
 	}
-
-	p.V(5).Info("refreshing utxos", "utxos", _utxos, "md2utxos", _md2UTxOs)
-
-	p.utxos = _utxos
-	p.tx2md = _tx2md
-	p.md2UTxOs = _md2UTxOs
+	mds, err := p.chain.TxMetadata(hashes)
+	if err != nil {
+		return err
+	}
+	tx2bucket := map[string]string{}
+	for txh, raw := range mds {
+		if bucket, ok := bucketKeyFromMetadataJSON(raw); ok {
+			tx2bucket[txh] = bucket
+		}
+	}
+	p.st.refresh(utxos, tx2bucket)
 	return nil
 }
 
+// emptyRefreshChannel drops the queued refresh requests, many requests
+// result in a single refresh.
 func (p *Payer) emptyRefreshChannel() {
 	for {
 		select {
@@ -211,394 +200,116 @@ func (p *Payer) emptyRefreshChannel() {
 	}
 }
 
-func getUtxoHinted(hint_ string) (*cardano.UTxO, error) {
-	parts := strings.Split(hint_, "|")
-	in := parts[0]
-	out := parts[1]
-	inparts := strings.Split(in, "#")
-	outparts := strings.Split(out, ":")
-	txIdx_ := inparts[1]
-	amount_ := outparts[1]
-	addr_ := outparts[0]
-	txHash_ := inparts[0]
-
-	txHash, err := cardano.NewHash32(txHash_)
-	if err != nil {
-		return nil, err
+// handleTxDone closes a pending transaction: submitted drops the UTxO (it
+// is spent, the change UTxO appears with the next refresh, asked 20s
+// later), canceled gives it back to its bucket.
+func (p *Payer) handleTxDone(done txDone) {
+	ptx, ok := p.st.txDone(done.hash, done.submitted)
+	if !ok {
+		p.V(2).Info("TX done for an unknown (already closed or expired) transaction", "hash", done.hash, "submitted", done.submitted)
+		return
 	}
-
-	txIdx, err := strconv.ParseUint(txIdx_, 10, 64)
-	if err != nil {
-		return nil, err
+	if done.submitted {
+		p.Info("TX submitted", "hash", done.hash, "utxo", ptx.UTxO.String())
+		time.AfterFunc(refreshAfterSubmission, p.Refresh)
+		return
 	}
-
-	amount, err := strconv.ParseUint(amount_, 10, 64)
-	if err != nil {
-		return nil, err
-	}
-
-	addr, err := cardano.NewAddress(addr_)
-	if err != nil {
-		return nil, err
-	}
-
-	return &cardano.UTxO{
-		TxHash:  txHash,
-		Index:   txIdx,
-		Spender: addr,
-		Amount:  cardano.NewValue(cardano.Coin(amount)),
-	}, nil
+	p.Info("TX canceled, utxo back to its bucket", "hash", done.hash, "utxo", ptx.UTxO.String(), "bucket", ptx.Bucket)
 }
 
-func (p *Payer) Run() error {
-	if err := p.refreshFilteredUTxOs(); err != nil {
-		return err
-	}
-	tick := time.NewTicker(30 * time.Minute)
-	for {
-		select {
-		case <-p.ctx.Done():
-			return nil
-		case <-tick.C:
-			if err := p.refreshFilteredUTxOs(); err != nil {
-				return err
-			}
-			p.emptyRefreshChannel()
-
-		case _, more := <-p.refreshCh:
-			if !more {
-				return nil
-			}
-			if err := p.refreshFilteredUTxOs(); err != nil {
-				return err
-			}
-			p.emptyRefreshChannel()
-
-		case done, more := <-p.txDoneCh:
-			p.Info("TX Done", "done", done, "more", more)
-			if !more {
-				return nil
-			}
-			if utxops, ok := p.pendingTxs[done.hash]; ok {
-				delete(p.pendingTxs, done.hash)
-
-				if done.submitted {
-					var utxopps []***cardano.UTxO
-					for _, mdutxops := range p.md2UTxOs {
-						for i := range mdutxops {
-							utxopps = append(utxopps, &mdutxops[i])
-						}
-					}
-
-					for _, utxop := range utxops {
-						for _, utxopp := range utxopps {
-							if **utxopp == *utxop {
-								**utxopp = nil
-							}
-						}
-					}
-				} else {
-					for _, utxop := range utxops {
-						hash := (*utxop).TxHash.String()
-						if _, ok := p.utxos[hash]; !ok {
-							p.utxos[hash] = []*cardano.UTxO{}
-						}
-						p.utxos[hash] = append(p.utxos[hash], *utxop)
-
-						if msg, ok := p.tx2md[hash]; ok {
-							if _, ok := p.md2UTxOs[msg]; !ok {
-								p.md2UTxOs[msg] = []**cardano.UTxO{}
-							}
-							found := false
-							for _, mdutoxp := range p.md2UTxOs[msg] {
-								if *mdutoxp == *utxop {
-									found = true
-								}
-							}
-							if !found {
-								p.md2UTxOs[msg] = append(p.md2UTxOs[msg], utxop)
-							}
-						}
-					}
-				}
-				p.cleanAllUTxOPtrs()
-				if done.submitted {
-					time.AfterFunc(20*time.Second, func() {
-						p.Refresh()
-					})
-				}
-			}
-		case ch := <-p.dumpCh:
-			dump := DumpPayerData{
-				Metadata2Utxo: make(map[string][]cardano.UTxO),
-				Utxos:         make([]cardano.UTxO, 0, len(p.utxos)),
-				Processing:    make([]cardano.UTxO, 0, len(p.processingUTxOs)),
-				Pending:       make(map[string][]cardano.UTxO),
-			}
-			for k, pps := range p.md2UTxOs {
-				if _, ok := dump.Metadata2Utxo[k]; !ok {
-					dump.Metadata2Utxo[k] = []cardano.UTxO{}
-				}
-				for _, pp := range pps {
-					if pp != nil {
-						if *pp != nil {
-							dump.Metadata2Utxo[k] = append(dump.Metadata2Utxo[k], **pp)
-						}
-					}
-				}
-			}
-			for _, ps := range p.utxos {
-				for _, p := range ps {
-					if p != nil {
-						dump.Utxos = append(dump.Utxos, *p)
-					}
-				}
-			}
-			for txhash, pps := range p.pendingTxs {
-				dump.Pending[txhash] = make([]cardano.UTxO, 0, len(pps))
-				for _, pp := range pps {
-					if pp != nil {
-						if *pp != nil {
-							dump.Pending[txhash] = append(dump.Pending[txhash], **pp)
-						}
-					}
-				}
-			}
-			for _, _p := range p.processingUTxOs {
-				if _p != nil {
-					dump.Processing = append(dump.Processing, *_p)
-				}
-
-			}
-			ch <- dump
-
-		case delegReq, ok := <-p.delegReqCh:
-			if !ok {
-				return nil
-			}
-			var hint *cardano.UTxO
-			if delegReq.utxoid != "" {
-				p.Info("Hint received", "utxoid", delegReq.utxoid)
-				hint_, err := getUtxoHinted(delegReq.utxoid)
-				if err != nil {
-					p.Error(err, "trying getting utxo hint")
-				}
-				hint = hint_
-				p.Info("Hint composed", "hint", hint)
-			}
-
-			// find an uxto for member or fallback on a shared one
-			utxo_, msg := p.findUTxO(delegReq.member)
-			if utxo_ == nil {
-				close(delegReq.resCh)
-				continue
-			}
-
-			p.processingUTxOs = append(p.processingUTxOs, utxo_)
-			tx, err := p.buildDelegationTx(delegReq.saddr, delegReq.poolid, msg, utxo_, hint)
-			if err != nil {
-				p.Error(err, "build delegation tx failed")
-				close(delegReq.resCh)
-				p.cleanProcessingUTxO(utxo_)
-				continue
-			}
-
-			if newTxHash, err := tx.Hash(); err == nil {
-				p.pendingTxs[newTxHash.String()] = []**cardano.UTxO{&utxo_}
-			} else {
-				p.Error(err, "Tx hash failed")
-				close(delegReq.resCh)
-				return err
-			}
-
-			p.cleanProcessingUTxO(utxo_)
-
-			delegReq.resCh <- tx.Hex()
+// handleDelegation serves a delegation request: picks a UTxO, builds and
+// signs the transaction, moves the UTxO to pending and answers with the
+// hex of the transaction ("" on any failure).
+func (p *Payer) handleDelegation(req delegReqData) {
+	var hint *cardanotx.UTxO
+	if req.utxoid != "" {
+		p.Info("Hint received", "utxoid", req.utxoid)
+		h, err := parseUTxOHint(req.utxoid)
+		if err != nil {
+			// as before: a bad hint is ignored, the transaction is built without it
+			p.Error(err, "ignoring invalid utxo hint", "utxoid", req.utxoid)
 		}
+		hint = h
 	}
-}
-
-func (p *Payer) findUTxO(member string) (*cardano.UTxO, string) {
-	msg := "shared"
-	txHash := ""
-	sharedTxHash := ""
-	for tx, m := range p.tx2md {
-		if m == strings.ToLower(member) {
-			txHash = tx
-			msg = strings.ToLower(member)
-			break
-		} else if m == msg && sharedTxHash == "" {
-			sharedTxHash = tx
-		}
-	}
-	if txHash == "" {
-		txHash = sharedTxHash
-	}
-	if txHash == "" {
-		return nil, ""
+	if err := validateMember(req.member); err != nil {
+		p.Error(err, "invalid member", "req", req.saddr)
+		req.resCh <- ""
+		return
 	}
 
-	var utxo_ *cardano.UTxO
-	if utxos, ok := p.utxos[txHash]; ok {
-		for i, utxo := range utxos {
-			utxo_ = utxo
-			if i == 0 {
-				p.utxos[txHash] = p.utxos[txHash][1:]
-			} else {
-				p.utxos[txHash] = p.utxos[txHash][i-1 : i+1]
-			}
-			break
-		}
+	utxo, bucket, ok := p.st.take(req.member)
+	if !ok {
+		p.Info("No utxo available for the delegation", "member", req.member)
+		req.resCh <- ""
+		return
 	}
-	return utxo_, msg
-}
-
-func (p *Payer) buildDelegationTx(saddr, poolid, msg string, utxo, hint *cardano.UTxO) (*cardano.Tx, error) {
-	p.V(2).Info("buildDelegationTx:", "saddr", saddr, "poolid", poolid, "msg", msg, "utxo", utxo, "hint", hint)
-	stakeAddr, err := cardano.NewAddress(saddr)
+	p.st.startProcessing(utxo)
+	tx, err := p.buildDelegationTx(p.ctx, req.saddr, req.poolid, req.member, utxo, hint)
+	p.st.doneProcessing(utxo)
 	if err != nil {
-		p.Error(err, "Invalid stake address", "address", saddr)
-		return nil, err
+		p.Error(err, "build delegation tx failed", "member", req.member, "utxo", utxo.String())
+		p.st.putBack(utxo, bucket)
+		req.resCh <- ""
+		return
 	}
+	p.st.markPending(tx.Hash, utxo, bucket, tx.TTLSlot)
 
-	stakeCred, err := cardano.NewKeyCredentialFromHash(stakeAddr.Stake.KeyHash)
-	if err != nil {
-		p.Error(err, "Stake credential failed")
-		return nil, err
-	}
-
-	// data is returned as 5-bit groups, convert back to 8-bit groups
-	_, poolKeyHash5, err := bech32.Decode(poolid)
-	if err != nil {
-		p.Error(err, "Pool key hash failed")
-		return nil, err
-	}
-	poolKeyHash, err := bech32.ConvertBits(poolKeyHash5, 5, 8, false)
-	if err != nil {
-		p.Error(err, "Pool key hash failed")
-		return nil, err
-	}
-
-	cert := cardano.Certificate{
-		Type:            cardano.StakeDelegation,
-		StakeCredential: stakeCred,
-		PoolKeyHash:     poolKeyHash,
-	}
-
-	tb := cardano.NewTxBuilder(p.pp)
-	tb.AddInputs(cardano.NewTxInput(utxo.TxHash, uint(utxo.Index), utxo.Amount))
-	if hint != nil {
-		tb.AddInputs(cardano.NewTxInput(hint.TxHash, uint(hint.Index), hint.Amount))
-		tb.AddOutputs(cardano.NewTxOutput(hint.Spender, hint.Amount))
-		p.V(2).Info("Hint added to TX", "hint", hint)
-	}
-	tb.AddChangeIfNeeded(p.addr)
-	tb.AddCertificate(cert)
-	tb.AddAuxiliaryData(&cardano.AuxiliaryData{
-		Metadata: map[uint]interface{}{
-			674: map[string][]string{
-				"msg": {fmt.Sprintf("F2LB: %s", msg)},
-			},
-		},
+	// the transaction is dropped and the utxo returned when nobody
+	// submitted it before its TTL
+	time.AfterFunc(cancelAfter, func() {
+		p.CanceledTx(tx.Hash)
+		time.Sleep(cancelToRefreshDelay)
+		p.Refresh()
 	})
 
-	ttlAsDuration := time.Minute * 10
-	tip, err := ccli.GetNodeTip(p.ctx)
-	p.Info("Setting TTL", "duration", ttlAsDuration, "ttl", uint64(ttlAsDuration/time.Second), "tip", tip, "err", err)
-	// tb.SetTTL(uint64(tip.Slot + uint64(ttlAsDuration/time.Second)))
-	tb.SetTTL(uint64(ttlAsDuration/time.Second) + tip.Slot)
-
-	tb.Sign(p.axsk.PrvKey())
-	// this still/will be a partially signed tx, so to compute correct fee we need to set the number of the additional witness,
-	// in this case there will be an additional witness for the delegation certificate.
-	additionalWitnesses := uint(1)
-	if hint != nil {
-		additionalWitnesses = 2
-	}
-	tb.SetAdditionalWitnesses(additionalWitnesses)
-
-	tx, err := tb.Build()
-	if err != nil {
-		p.Error(err, "Tx build failed")
-		return nil, err
-	}
-	if txhash, err := tx.Hash(); err != nil {
-		p.Error(err, "Tx build failed to comupte hash")
-		return nil, err
-	} else {
-		time.AfterFunc(ttlAsDuration+time.Second, func() {
-			p.CanceledTx(txhash.String())
-			time.Sleep(100 * time.Millisecond)
-			p.Refresh()
-		})
-	}
-	return tx, nil
+	req.resCh <- tx.Hex
 }
 
+// dump returns a copy of the state.
+func (p *Payer) dump() DumpPayerData {
+	d := DumpPayerData{
+		Metadata2Utxo: map[string][]UTxO{},
+		Utxos:         []UTxO{},
+		Processing:    append([]UTxO{}, p.st.processing...),
+		Pending:       map[string][]UTxO{},
+	}
+	for _, b := range p.st.bucketsSorted() {
+		l := p.st.buckets[b]
+		d.Metadata2Utxo[b] = append([]UTxO{}, l...)
+		d.Utxos = append(d.Utxos, l...)
+	}
+	sortUTxOs(d.Utxos)
+	for h, ptx := range p.st.pending {
+		d.Pending[h] = []UTxO{ptx.UTxO}
+	}
+	return d
+}
+
+// BuildDelegationTx builds the partially signed delegation transaction of
+// the stake address saddr to poolid, paid by the payer, with member as
+// metadata message, and returns its hex, or "" on failure. utxoid is an
+// optional UTxO hint ("<txhash>#<index>|<address>:<lovelace>"), see
+// parseUTxOHint. The member must be a single word without colons: it is
+// the name of the bucket whose UTxOs pay for the transaction (fallback on
+// the shared ones) and the metadata message itself.
 func (p *Payer) BuildDelegationTx(saddr, poolid, member, utxoid string) string {
-	if saddr == "" || poolid == "" {
+	if saddr == "" || poolid == "" || member == "" {
 		return ""
 	}
-	delegResCh := make(chan string)
-	delegReq := delegReqData{
-		resCh: delegResCh,
-		saddr: saddr, poolid: poolid, member: member, utxoid: utxoid,
-	}
-	p.delegReqCh <- delegReq
-	txHex, stillOpen := <-delegResCh
-	if !stillOpen {
-		p.Info("BuildDelegation error response channel closed", "req", delegReq, "stillOpen", stillOpen)
-		return ""
-	}
-	close(delegResCh)
-	return txHex
+	resCh := make(chan string, 1)
+	p.delegCh <- delegReqData{saddr: saddr, poolid: poolid, member: member, utxoid: utxoid, resCh: resCh}
+	return <-resCh
 }
 
-func (p *Payer) cleanAllUTxOPtrs() {
-	cleanedMd2UTxOs := make(map[string][]**cardano.UTxO)
-	cleanedPendingTxs := make(map[string][]**cardano.UTxO)
-	for msg, utxops := range p.md2UTxOs {
-		cleaned := []**cardano.UTxO{}
-		for _, utxop := range utxops {
-			if *utxop == nil {
-				p.Info("Clean All UTxOs (md2UTxOs)", "skip ptr", utxop)
-				continue
-			} else {
-				p.Info("Clean All UTxOs (md2UTxOs)", "keep ptr", utxop, "keep", fmt.Sprintf("%p", *utxop), "keep utxo", **utxop)
-			}
-			cleaned = append(cleaned, utxop)
-		}
-		cleanedMd2UTxOs[msg] = cleaned
-	}
-	p.md2UTxOs = cleanedMd2UTxOs
+// Refresh asks for a reload of the chain view (coalesced).
+func (p *Payer) Refresh() { p.refreshCh <- struct{}{} }
 
-	for txhash, utxosp := range p.pendingTxs {
-		cleaned := []**cardano.UTxO{}
-		for _, utxop := range utxosp {
-			if *utxop == nil {
-				p.Info("Clean All UTxOs (pendingTx)", "skip ptr", utxop)
-				continue
-			} else {
-				p.Info("Clean All UTxOs (pendingTx)", "keep ptr", utxop)
-			}
-			cleaned = append(cleaned, utxop)
-		}
-		cleanedPendingTxs[txhash] = cleaned
-	}
-	p.pendingTxs = cleanedPendingTxs
-}
+// SubmittedTx tells the payer that the member submitted the transaction.
+func (p *Payer) SubmittedTx(hash string) { p.txDoneCh <- txDone{hash: hash, submitted: true} }
 
-func (p *Payer) cleanProcessingUTxO(utxo_ *cardano.UTxO) {
-	for i, utxo := range p.processingUTxOs {
-		if utxo == utxo_ {
-			p.processingUTxOs[i] = p.processingUTxOs[len(p.processingUTxOs)-1]
-			p.processingUTxOs[len(p.processingUTxOs)-1] = nil
-			p.processingUTxOs = p.processingUTxOs[:len(p.processingUTxOs)-1]
-		}
-	}
-}
+// CanceledTx tells the payer that the transaction was given up: its UTxO
+// is available again.
+func (p *Payer) CanceledTx(hash string) { p.txDoneCh <- txDone{hash: hash, submitted: false} }
 
-func (p *Payer) Refresh()                          { p.refreshCh <- struct{}{} }
-func (p *Payer) SubmittedTx(hash string)           { p.txDoneCh <- txDone{hash: hash, submitted: true} }
-func (p *Payer) CanceledTx(hash string)            { p.txDoneCh <- txDone{hash: hash, submitted: false} }
+// DumpInto sends a copy of the state to the channel.
 func (p *Payer) DumpInto(outCh chan DumpPayerData) { p.dumpCh <- outCh }
