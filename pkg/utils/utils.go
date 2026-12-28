@@ -15,7 +15,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/safanaj/cardano-go"
+	"github.com/blinklabs-io/gouroboros/ledger/common"
 )
 
 func CheckErr(e error) {
@@ -62,7 +62,9 @@ func StakeKeyHashToStakeAddress(val string) (string, error) {
 	if _, err := hex.Decode(keyHashBytes, []byte(val)); err != nil {
 		return "", err
 	}
-	addr, err := cardano.NewStakeAddress(cardano.Mainnet, cardano.StakeCredential{Type: cardano.KeyCredential, KeyHash: keyHashBytes})
+	// a stake address carries no payment part, its staking part is the key hash
+	addr, err := common.NewAddressFromParts(
+		common.AddressTypeNoneKey, common.AddressNetworkMainnet, nil, keyHashBytes)
 	if err != nil {
 		return "", err
 	}
@@ -75,15 +77,16 @@ func StakeKeyHashToStakeAddressOrDie(val string) string {
 }
 
 func StakeAddressToStakeKeyHash(val string) (string, error) {
-	addr, err := cardano.NewAddress(val)
+	addr, err := common.NewAddress(val)
 	if err != nil {
-		return "", nil
+		return "", err
 	}
-	switch addr.Type {
-	case cardano.Base, cardano.Stake:
-		return hex.EncodeToString(addr.Stake.Hash()), nil
+	switch addr.Type() {
+	case common.AddressTypeKeyKey, common.AddressTypeNoneKey:
+		keyHash := addr.StakeKeyHash()
+		return hex.EncodeToString(keyHash[:]), nil
 	default:
-		return "", fmt.Errorf("Unsupported addess type: %v", addr.Type)
+		return "", fmt.Errorf("Unsupported addess type: %v", addr.Type())
 	}
 }
 

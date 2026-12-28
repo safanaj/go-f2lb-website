@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -57,10 +56,7 @@ to quickly create a Cobra application.`,
 			return err
 		}
 
-		sig, err := prvKey.Sign(nil, []byte(msg), crypto.Hash(0))
-		if err != nil {
-			return err
-		}
+		sig := ed25519.Sign(prvKey, []byte(msg))
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		enc.Encode(map[string]any{
@@ -135,10 +131,7 @@ to quickly create a Cobra application.`,
 			return err
 		}
 
-		sig, err := prvKey.Sign(nil, []byte(msg), crypto.Hash(0))
-		if err != nil {
-			return err
-		}
+		sig := ed25519.Sign(prvKey, []byte(msg))
 
 		var data map[string]any
 		if err := json.NewDecoder(strings.NewReader(msg)).Decode(&data); err != nil {

@@ -2,19 +2,26 @@ package utils
 
 import (
 	"encoding/hex"
-	"github.com/safanaj/cardano-go/bech32"
+
+	"github.com/btcsuite/btcd/btcutil/bech32"
 )
 
 func HexToBech32(hrp, hexa string) (string, error) {
 	var (
-		err error
-		dat []byte
+		err       error
+		dat       []byte
+		converted []byte
 	)
 	dat, err = hex.DecodeString(hexa)
 	if err != nil {
 		return "", err
 	}
-	return bech32.EncodeFromBase256(hrp, dat)
+	// convert 8-bit groups to 5-bit groups as needed by bech32.Encode
+	converted, err = bech32.ConvertBits(dat, 8, 5, true)
+	if err != nil {
+		return "", err
+	}
+	return bech32.Encode(hrp, converted)
 }
 
 func HexToBech32OrDie(hrp, hexa string) string {
@@ -25,14 +32,20 @@ func HexToBech32OrDie(hrp, hexa string) string {
 
 func Bech32ToHex(be32 string) (string, error) {
 	var (
-		err     error
-		decoded []byte
+		err       error
+		data      []byte
+		converted []byte
 	)
-	_, decoded, err = bech32.DecodeToBase256(be32)
+	// data is returned as 5-bit groups, convert back to 8-bit groups
+	_, data, err = bech32.Decode(be32)
 	if err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(decoded), nil
+	converted, err = bech32.ConvertBits(data, 5, 8, false)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(converted), nil
 }
 
 func Bech32ToHexOrDie(be32 string) string {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil/bech32"
 	"github.com/safanaj/cardano-go"
-	"github.com/safanaj/cardano-go/bech32"
 	"github.com/safanaj/cardano-go/crypto"
 
 	"github.com/safanaj/go-f2lb/pkg/caches/koiosutils"
@@ -467,7 +467,13 @@ func (p *Payer) buildDelegationTx(saddr, poolid, msg string, utxo, hint *cardano
 		return nil, err
 	}
 
-	_, poolKeyHash, err := bech32.DecodeToBase256(poolid)
+	// data is returned as 5-bit groups, convert back to 8-bit groups
+	_, poolKeyHash5, err := bech32.Decode(poolid)
+	if err != nil {
+		p.Error(err, "Pool key hash failed")
+		return nil, err
+	}
+	poolKeyHash, err := bech32.ConvertBits(poolKeyHash5, 5, 8, false)
 	if err != nil {
 		p.Error(err, "Pool key hash failed")
 		return nil, err
