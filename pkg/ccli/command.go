@@ -71,21 +71,25 @@ func GetDelegatedPoolForStakeAddress(ctx context.Context, saddr string) (string,
 	return res[0]["delegation"].(string), nil
 }
 
+// GetTipJson returns the current node tip (same JSON fields as
+// `cardano-cli query tip`, minus "era" and "syncProgress") as indented
+// JSON. It is not used anymore inside this repository and is kept for
+// compatibility: it now goes through GetNodeTip (node-to-client query,
+// cardano-cli fallback).
 func GetTipJson(ctx context.Context) (string, error) {
-	cmd_ := "query tip --mainnet"
-	out, err := DoCommand(ctx, cmd_)
-	res := map[string]any{}
-	err = json.Unmarshal([]byte(out), &res)
+	tip, err := GetNodeTip(ctx)
 	if err != nil {
 		return "", err
 	}
-	b, err := json.MarshalIndent(res, "", "  ")
+	b, err := json.MarshalIndent(tip, "", "  ")
 	return string(b), err
 }
 
-func GetNodeTip(ctx context.Context) (*NodeTip, error) {
-	cmd_ := "query tip --mainnet"
-	out, err := DoCommand(ctx, cmd_)
+// getNodeTipCardanoCli is the legacy `cardano-cli query tip` based
+// implementation of GetNodeTip. It is only used as an explicit fallback
+// when the node-to-client query is not possible, see nodetipquery.go.
+func getNodeTipCardanoCli(ctx context.Context) (*NodeTip, error) {
+	out, err := DoCommand(ctx, "query tip --mainnet")
 	if err != nil {
 		return nil, err
 	}

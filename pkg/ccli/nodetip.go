@@ -10,6 +10,7 @@ import "encoding/json"
 // callers (e.g. pkg/txbuilder) keep compiling unchanged.
 type NodeTip struct {
 	Block uint64 `json:"block"`
+	Hash  string `json:"hash,omitempty"`
 	Epoch uint64 `json:"epoch"`
 	Slot  uint64 `json:"slot"`
 }
