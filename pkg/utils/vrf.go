@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/blinklabs-io/gouroboros/ledger"
+	"github.com/blinklabs-io/gouroboros/vrf"
 )
 
 // sizes of the ECVRF-ED25519-SHA512-Elligator2 (ietf draft 03) vrf used by cardano
@@ -32,7 +32,7 @@ func VrfVerify(pk, proof, msg []byte) ([]byte, error) {
 		return nil, ErrInvalidVrfProof
 	}
 
-	out, err := ledger.VrfVerifyAndHash(pk, proof, msg)
+	out, err := vrf.VerifyAndHash(pk, proof, msg)
 	if err != nil {
 		// do not propagate the underlying error, it can carry details about the key or the proof
 		return nil, fmt.Errorf("%w: %v", ErrVrfVerifyFailed, err)

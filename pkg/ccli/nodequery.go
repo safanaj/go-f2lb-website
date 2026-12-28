@@ -39,6 +39,7 @@ import (
 	"time"
 
 	ouroboros "github.com/blinklabs-io/gouroboros"
+	lcommon "github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/blinklabs-io/gouroboros/protocol/localstatequery"
 	"golang.org/x/crypto/blake2b"
 )
@@ -157,7 +158,7 @@ func queryNextEpochNonce(pctx context.Context, socketPath string) (string, error
 			if err != nil {
 				res.err = fmt.Errorf("DebugChainDepState: %w", err)
 			} else {
-				candidate, lastEpochBlockNonce, err := decodeChainDepStateNonces(*cds)
+				candidate, lastEpochBlockNonce, err := noncesFromChainDepState(cds)
 				if err != nil {
 					res.err = err
 				} else {
@@ -176,9 +177,38 @@ func queryNextEpochNonce(pctx context.Context, socketPath string) (string, error
 	}
 }
 
+// noncesFromChainDepState extracts the candidate and last-epoch-block
+// nonces from the typed localstatequery.DebugChainDepState result of
+// gouroboros (>= v0.219.0 decodes the chain-dep-state itself). The wire
+// layout and the Praos (version 0, 8 fields) check are the ones described
+// below, now enforced by the library's UnmarshalCBOR.
+func noncesFromChainDepState(cds *localstatequery.DebugChainDepStateResult) (candidate []byte, lastEpochBlockNonce []byte, err error) {
+	if cds == nil {
+		return nil, nil, fmt.Errorf("unexpected chain-dep-state: nil result")
+	}
+	if cds.Protocol != localstatequery.ChainDepStateProtocolPraos {
+		return nil, nil, fmt.Errorf("unsupported chain-dep-state protocol %d (want %d/Praos); pre-Babbage TPraos state is not supported",
+			cds.Protocol, localstatequery.ChainDepStateProtocolPraos)
+	}
+	if cds.CandidateNonce.Type != lcommon.NonceTypeNonce {
+		return nil, nil, fmt.Errorf("candidate nonce is still neutral: the next epoch nonce is not computable")
+	}
+	// A neutral lastEpochBlockNonce is the identity element of the nonce
+	// blend (it only occurs in the earliest epochs); it contributes no
+	// bytes, which nextEpochNonce handles as a nil value.
+	if cds.LastEpochBlockNonce == nil || cds.LastEpochBlockNonce.Type != lcommon.NonceTypeNonce {
+		return cds.CandidateNonce.Value[:], nil, nil
+	}
+	return cds.CandidateNonce.Value[:], cds.LastEpochBlockNonce.Value[:], nil
+}
+
 // decodeChainDepStateNonces extracts the candidate and last-epoch-block
-// nonces from the untyped localstatequery.DebugChainDepState result of the
-// vendored gouroboros (v0.135.x decodes it as `any`).
+// nonces from the untyped localstatequery.DebugChainDepState result of
+// gouroboros v0.135.x (which decoded it as `any`).
+//
+// Deprecated: no longer used on the live path since the upgrade to
+// gouroboros v0.219.0 (see noncesFromChainDepState); it is kept, together
+// with its golden tests, as the reference decoding of the same layout.
 //
 // The decoded value is the versioned Praos chain-dep-state:
 //
