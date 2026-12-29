@@ -118,21 +118,10 @@ func queryVolatileTipOverSockets(ctx context.Context, fn n2cQueryFunc) error {
 // GetCurrentPoint / GetChainBlockNo, while the epoch comes from the
 // local-state-query GetCurrentEpoch on the acquired volatile tip.
 //
-// When no socket is configured/usable, or every socket fails, the old
-// cardano-cli based query is used as an explicit fallback, so that
-// deployments without a node socket (or with an incompatible one) keep
-// working.
+// A usable cardano-node socket is required: there is no cardano-cli
+// fallback, the error lists every configured socket and why it failed.
 func GetNodeTip(ctx context.Context) (*NodeTip, error) {
-	tip, err := queryNodeTip(ctx)
-	if err == nil {
-		return tip, nil
-	}
-	n2cErr := err
-	tip, cliErr := getNodeTipCardanoCli(ctx)
-	if cliErr != nil {
-		return nil, fmt.Errorf("node-to-client query failed (%w), cardano-cli fallback failed (%v)", n2cErr, cliErr)
-	}
-	return tip, nil
+	return queryNodeTip(ctx)
 }
 
 // queryNodeTip performs the tip queries over the node-to-client protocol

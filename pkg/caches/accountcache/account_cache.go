@@ -18,7 +18,6 @@ import (
 	bfu "github.com/safanaj/go-f2lb/pkg/caches/blockfrostutils"
 	ku "github.com/safanaj/go-f2lb/pkg/caches/koiosutils"
 
-	// "github.com/safanaj/go-f2lb/pkg/ccli"
 	"github.com/safanaj/go-f2lb/pkg/db"
 	"github.com/safanaj/go-f2lb/pkg/logging"
 )
@@ -443,15 +442,6 @@ func (ac *accountCache) RefreshMemberFromDB(saddr string) error {
 // 				delegatedPool, totalAda, err = ac.bfc.GetStakeAddressInfo(v.saddr)
 // 				if err != nil {
 // 					ac.Error(err, "workers.GetStakeAddressInfo() - blockfrost", "stake address", v.saddr)
-
-// 					cctx, _ := context.WithTimeout(end, 10*time.Second)
-// 					delegatedPool, err = ccli.GetDelegatedPoolForStakeAddress(cctx, v.saddr)
-// 					if err != nil {
-// 						ac.Error(err, "workers.GetDelegatedPoolForStakeAddress() - using ccli", "stake address", v.saddr)
-// 						atomic.AddUint32(&ac.addeditems, ^uint32(0))
-// 						continue
-// 					}
-// 				}
 // 			}
 // 			ac.infoCh <- &accountInfo{
 // 				stakeAddress:          v.saddr,

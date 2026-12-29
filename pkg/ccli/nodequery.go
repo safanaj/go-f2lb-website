@@ -26,8 +26,8 @@ package ccli
 //
 // This file reuses the socket configuration managed by this package
 // (--cardano-node-socket-path, --fallback-cardano-node-socket-path, the
-// CARDANO_NODE_SOCKET_PATH environment variable): a single socket serves
-// both the remaining cardano-cli calls and these N2C queries.
+// CARDANO_NODE_SOCKET_PATH environment variable), the same used for the node
+// tip and the protocol parameters.
 
 import (
 	"context"

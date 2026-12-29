@@ -31,7 +31,7 @@ type chainSource interface {
 }
 
 // prodChain is the production chainSource: Koios for UTxOs and metadata,
-// the local node (node-to-client, cardano-cli fallback) for tip and
+// the local node (node-to-client queries) for tip and
 // protocol parameters.
 type prodChain struct {
 	kc *koiosutils.KoiosClient
