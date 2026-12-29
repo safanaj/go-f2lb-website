@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	reflect "reflect"
@@ -783,7 +784,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 
 	sigBytes, err := hex.DecodeString(payload.Signature)
 	if err != nil {
-		return nil, fmt.Errorf("invalid signature: " + err.Error())
+		return nil, fmt.Errorf("invalid signature: %w", err)
 	}
 
 	// compute the posted tip value
@@ -802,7 +803,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 			} else {
 				errMsg = errMsg + fmt.Sprintf("%v", v)
 			}
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blockNoAsString = fs
 	default:
@@ -810,7 +811,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 	}
 
 	if n, err := strconv.ParseUint(blockNoAsString, 10, 32); err != nil {
-		return nil, fmt.Errorf("blockNo is not a 32bit unsigned integer: " + err.Error())
+		return nil, fmt.Errorf("blockNo is not a 32bit unsigned integer: %w", err)
 	} else {
 		tip = uint32(n)
 	}
@@ -820,7 +821,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 	if payload.Type == f2lbSigType || payload.Type == minimalF2lbSigType {
 		pubKeyBytes, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 		if err != nil {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = pubKeyBytes
 	} else if strings.HasPrefix(payload.PublicKey, "5820") && len(payload.PublicKey) == 68 {
@@ -829,7 +830,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		useSodium = true
 		vrfVKeyData, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 		if err != nil || len(vrfVKeyData) != 32 {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = vrfVKeyData
 	} else if strings.HasPrefix(payload.PublicKey, "5840") && len(payload.PublicKey) == 132 {
@@ -837,7 +838,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		// this would contains the chain code but we are ignoring it
 		data, err := utils.GetBytesFromCBORHex(payload.PublicKey)
 		if err != nil || len(data) != 64 {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = data[:32]
 	} else if strings.HasPrefix(payload.PublicKey, "a42006215820") &&
@@ -845,35 +846,35 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		payload.Type == cip30SigType {
 		key, err := cose.NewCOSEKeyFromCBORHex(payload.PublicKey)
 		if err != nil {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = key.Key.Bytes()
 	} else if strings.HasPrefix(payload.PublicKey, utils.StakePublicKeyPrefix) {
 		// public key has stake_vk prefix
 		pubKey, err := utils.PubKeyFromBech32(payload.PublicKey)
 		if err != nil {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = pubKey[:]
 	} else if strings.HasPrefix(payload.PublicKey, utils.StakeExtendedPublicKeyPrefix) {
 		// public key has stake_xvk prefix
 		xpubKey, _, err := utils.XPubKeyFromBech32(payload.PublicKey)
 		if err != nil {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		vKey = xpubKey[:]
 	} else {
 		// last attempt is that it is hex-encoded
 		data, err := hex.DecodeString(payload.PublicKey)
 		if err != nil {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 		if len(data) == 32 {
 			vKey = data
 		} else if len(data) == 64 {
 			vKey = data[:32]
 		} else {
-			return nil, fmt.Errorf(invalidPubKeyErr["error"])
+			return nil, errors.New(invalidPubKeyErr["error"])
 		}
 	}
 
@@ -885,8 +886,7 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		hash := blake2b.Sum256(vKey)
 		vkh := hex.EncodeToString(hash[:])
 		if vkh != pool.VrfKeyHash() {
-			return nil, fmt.Errorf("provided public key is not matching pool VRF key hash, details: " +
-				fmt.Sprintf("%s != %s (pool vrf key hash from koios)", vkh, pool.VrfKeyHash()))
+			return nil, fmt.Errorf("provided public key is not matching pool VRF key hash, details: %s != %s (pool vrf key hash from koios)", vkh, pool.VrfKeyHash())
 		}
 
 		seedData, err := json.Marshal(payload.Data)
@@ -916,13 +916,12 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		dataHashBytes := blake2b.Sum256(seedData)
 		_, err = utils.VrfVerify(vKey, sigBytes, dataHashBytes[:])
 		if err != nil {
-			return nil, fmt.Errorf("invalid signture, verifiction failed: " + err.Error() + ", details data: " + string(seedData))
+			return nil, fmt.Errorf("invalid signture, verifiction failed: %w, details data: %s", err, seedData)
 		}
 	} else if payload.Type == f2lbSigType || payload.Type == minimalF2lbSigType {
 		vkh := utils.GetPublicKeyHash(vKey)
 		if vkh != pool.VrfKeyHash() {
-			return nil, fmt.Errorf("provided public key is not matching pool VRF key hash, details: " +
-				fmt.Sprintf("%s != %s (pool vrf key hash from koios)", vkh, pool.VrfKeyHash()))
+			return nil, fmt.Errorf("provided public key is not matching pool VRF key hash, details: %s != %s (pool vrf key hash from koios)", vkh, pool.VrfKeyHash())
 		}
 		seedData, err := json.Marshal(payload.Data)
 		if err != nil {
@@ -935,14 +934,13 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		pubKey := ed25519.PublicKey(vKey)
 		vkh, err := utils.PubKeyHash(pubKey)
 		if err != nil {
-			return nil, fmt.Errorf("invalid pub key, failed to compute hash: " + err.Error())
+			return nil, fmt.Errorf("invalid pub key, failed to compute hash: %w", err)
 		}
 		vkhHex := hex.EncodeToString(vkh)
 		// we need this to verify stake key hash
 		sp := s.ctrl.GetStakePoolSet().Get(pool.Ticker())
 		if sp.MainStakeKey() != vkhHex {
-			return nil, fmt.Errorf("provided public key is not matching member stake key, details: " +
-				fmt.Sprintf("%s != %s (stake key hash)", vkhHex, sp.MainStakeKey()))
+			return nil, fmt.Errorf("provided public key is not matching member stake key, details: %s != %s (stake key hash)", vkhHex, sp.MainStakeKey())
 		}
 		data, err := json.Marshal(payload.Data)
 		if err != nil {
@@ -956,17 +954,17 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 		if payload.Type == cip30SigType {
 			msgToVerify, err := cose.NewCOSESign1MessageFromCBORHex(payload.Signature)
 			if err != nil {
-				return nil, fmt.Errorf("invalid COSE Sign1Message signature: " + err.Error())
+				return nil, fmt.Errorf("invalid COSE Sign1Message signature: %w", err)
 			}
 
 			key, err := cose.NewCOSEKeyFromBytes(vKey)
 			if err != nil {
-				return nil, fmt.Errorf("invalid pub key, failed to build COSE Key: " + err.Error())
+				return nil, fmt.Errorf("invalid pub key, failed to build COSE Key: %w", err)
 			}
 
 			verifier, err := cose.NewVerifierFromCOSEKey(key)
 			if err != nil {
-				return nil, fmt.Errorf("invalid pub key, failed to build Verifier from COSE Key: " + err.Error())
+				return nil, fmt.Errorf("invalid pub key, failed to build Verifier from COSE Key: %w", err)
 			}
 
 			if string(data) != string(msgToVerify.Payload) {
@@ -974,10 +972,10 @@ func (s *controlServiceServer) ReportTip(ctx context.Context, req *connect.Reque
 				// and deeply check agains the data in the posted payload
 				mData := map[string]any{}
 				if err := json.Unmarshal(msgToVerify.Payload, &mData); err != nil {
-					return nil, fmt.Errorf("invalid payload in message to verify: " + err.Error())
+					return nil, fmt.Errorf("invalid payload in message to verify: %w", err)
 				}
 				if !reflect.DeepEqual(payload.Data, mData) {
-					return nil, fmt.Errorf("payload in message to verify is different from the posted one: " + err.Error())
+					return nil, fmt.Errorf("payload in message to verify is different from the posted one: %w", err)
 				}
 			}
 
